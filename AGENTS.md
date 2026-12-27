@@ -17,11 +17,11 @@ No test framework: each test prints `OK ...` and throws on failure.
 
 ## Architecture
 
-- `InputGuard` (C#, static): hook thread with a message loop (`Start`), `WatchClaude` and `WatchNetwork`
+- `InputGuard` (C#, static): hook thread with a message loop (`Start`), `WatchPrograms` and `WatchNetwork`
   threads, USB and file callbacks. They only fill queues, dictionaries and `InputDevice` objects.
 - PowerShell, one thread (WinForms): `$timer` 500 ms → `Invoke-Check`; `$liveTimer` 200 ms → `Update-View`,
   only while the window is open. State is in script-scope variables set in Main.
-- `Invoke-Check`: USB, files, Claude and network every tick; input and devices every 4; `$watchers` every 20.
+- `Invoke-Check`: USB, files, Claude, network, keyboards and command windows every tick; input and devices every 4; `$watchers` every 20.
 - Marks: `Kind|mark|action|button|count` (`AddMark` → `ConvertFrom-Mark` → `Get-Source`).
 - Device ids: `Type|VID:PID`, or the path without codes. `Get-Devices` merges what Windows lists several times.
 - `Send-Alert` = `Add-Entry` + red icon + notification. `Import-Log` guesses the color of old events from the label.
@@ -38,6 +38,10 @@ No test framework: each test prints `OK ...` and throws on failure.
 - Keep static references to delegates passed to Windows, or the garbage collector removes them.
 - Windows doesn't reveal which process sent an input. Never print a guess as a name: evidence or `UNKNOWN`.
 - `$neverLearn` holds what an intruder would use. Don't shorten it.
+- `Adopt` runs where every key passes: a new device can type before the 2-second listing sees it. Keep it fast.
+- Use the message time for typing speed, not the clock when it is read: a busy PC delivers keys in bunches.
+- Speed alone is easy to evade with random delays (arXiv 2604.15845), hence the check on new keyboards.
+- Public marks (`Get-PublicMark`) come from the source code of AutoHotkey and PowerToys. They name, they don't trust.
 - AltGr is Ctrl+Alt: it types characters, so it counts as text.
 - Bluetooth device paths write the vendor as `VID&02046D` or `VID&0002054C` (`Get-VendorProduct`).
 - A disabled device disappears from Raw Input: `$blocked` keeps its line, so it can be unblocked.
