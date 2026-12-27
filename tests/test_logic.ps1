@@ -70,6 +70,11 @@ Assert-Equal $lastSource.Mouse 'Mouse tool, UNKNOWN' 'the window shows both'
 Assert-Equal (Get-SourceOf Keyboard 'Keyboard|0x0|Win+R|').Danger $true 'Win+R from an unknown program is dangerous'
 Assert-Equal (Get-SourceOf Keyboard 'Keyboard|0x0|text|').Danger $false 'text from an unknown program is not'
 
+$autoHotkey = Get-SourceOf Keyboard 'Keyboard|0xFFC3D44D|text|'
+Assert-Equal "$($autoHotkey.Text) $($autoHotkey.Known)" 'AutoHotkey False' 'the public mark of AutoHotkey gives a name, not trust'
+Assert-Equal (Get-SourceOf Keyboard 'Keyboard|0x101|Ctrl+C|').Text 'PowerToys' 'the public mark of PowerToys'
+Assert-Equal ((Get-SourceOf Keyboard 'Keyboard|0xC2C2C2C2|text|').Text -like 'UNKNOWN, mark 0xC2C2C2C2*') $true 'an unlisted mark stays unknown'
+
 # --- Trusted programs
 
 Set-Content -LiteralPath $trustFile -Encoding UTF8 -Value '# comment', 'StreamDeck = keyboard', '*\my-remote\* = keyboard, mouse', 'OldFormat'
@@ -120,6 +125,53 @@ Assert-Equal (@($recent | ForEach-Object { $_.Level }) -join ', ') 'alert, info,
 $logFile = Join-Path $dataFolder 'missing-folder/file.log'; $recent.Clear(); $logFailed = $false
 Add-Entry 'A'; Add-Entry 'B'
 Assert-Equal (@($recent | Where-Object { $_.Label -eq 'WARNING' }).Count) 1 'a log that cannot be written is reported once'
+
+# --- Keyboards that behave like a machine
+
+$onRealKey = [InputGuard].GetMethod('OnRealKey', $private)
+$instance = [Reflection.BindingFlags]'NonPublic, Instance'
+function New-Keyboard([string]$Path, $Connected) {
+    $keyboard = New-Object InputDevice; $keyboard.Kind = 'Keyboard'; $keyboard.Path = $Path
+    if ($Connected) { [InputDevice].GetField('Connected', $instance).SetValue($keyboard, [datetime]$Connected) }
+    return $keyboard
+}
+# Count keys, one every Gap milliseconds. Held = no release in between, as when a key is kept down.
+function Send-RealKeys($Keyboard, [int]$Count, [int]$Gap, [bool]$Held = $false) {
+    foreach ($i in 1..$Count) {
+        [void]$onRealKey.Invoke($null, @($Keyboard.PSObject.BaseObject, $true, [uint32](1000 + $i * $Gap)))
+        if (-not $Held) { [void]$onRealKey.Invoke($null, @($Keyboard.PSObject.BaseObject, $false, [uint32](1000 + $i * $Gap))) }
+    }
+    return @([InputGuard]::TakeKeyboardEvents() | ForEach-Object { $_.Split('|')[0] }) -join ', '
+}
+$usbKeyboard = '\\?\HID#VID_2341&PID_8036#7&1#{x}'
+Assert-Equal (Send-RealKeys (New-Keyboard $usbKeyboard) 60 70) '' 'very fast typing, 14 keys a second, is a person'
+Assert-Equal (Send-RealKeys (New-Keyboard $usbKeyboard) 19 10) '' 'a short burst is not enough'
+Assert-Equal (Send-RealKeys (New-Keyboard $usbKeyboard) 100 30 $true) '' 'a key held down repeats, it does not type'
+Assert-Equal (Send-RealKeys (New-Keyboard $usbKeyboard) 60 10) 'fast' '100 keys a second is a machine, reported once'
+Assert-Equal (Send-RealKeys (New-Keyboard $usbKeyboard (Get-Date).AddSeconds(-2)) 8 150) 'early' 'typing right after being connected, at human speed'
+Assert-Equal (Send-RealKeys (New-Keyboard $usbKeyboard (Get-Date).AddSeconds(-60)) 30 150) '' 'typing a minute later'
+
+$logFile = Join-Path $dataFolder 'ghost-input-tracker.log'; $logFailed = $false; $paused = $false
+$devices = @{ 'Keyboard|2341:8036' = @{ Type = 'Keyboard'; Name = 'Cable'; Usb = '2341:8036' } }
+$keyboardEvents = [InputGuard].GetField('keyboardEvents', $private).GetValue($null)
+$commandEvents = [InputGuard].GetField('commandEvents', $private).GetValue($null)
+$commandStarts = @(); $newDevices = @{}; $suspicion = $null
+function Get-KeyboardAlerts([string]$Event, [string]$Command) {
+    if ($Event) { $keyboardEvents.Enqueue("$Event|$usbKeyboard") }
+    if ($Command) { $commandEvents.Enqueue($Command) }
+    $script:recent.Clear(); $script:lastNotice = @{}
+    Invoke-KeyboardCheck; Invoke-CommandCheck
+    return @($script:recent | ForEach-Object { $_.Label }) -join ', '
+}
+$known = @{ 'Keyboard|2341:8036' = 'x' }
+Assert-Equal (Get-KeyboardAlerts 'early|3') '' 'your own keyboard may type at once'
+Assert-Equal (Get-KeyboardAlerts '' 'cmd.exe') '' 'a command window alone is normal'
+Assert-Equal (Get-KeyboardAlerts 'fast|200') 'COMMAND WINDOW OPENED, TYPING TOO FAST' 'a known keyboard that types too fast, and the window it had just opened'
+Assert-Equal (Get-KeyboardAlerts '' 'powershell.exe') 'COMMAND WINDOW OPENED' 'a command window right after'
+$suspicion.Since = (Get-Date).AddSeconds(-40)
+Assert-Equal (Get-KeyboardAlerts '' 'powershell.exe') '' 'but not half a minute later'
+$known = @{}
+Assert-Equal (Get-KeyboardAlerts 'early|3') 'COMMAND WINDOW OPENED, NEW KEYBOARD TYPING' 'an unknown keyboard that types at once'
 
 # --- Programs that go online
 

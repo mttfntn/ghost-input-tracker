@@ -42,7 +42,10 @@ The repository is **public**: <https://github.com/mttfntn/ghost-input-tracker>. 
    `$watchers` compares remote control, startup programs and camera with the time before.
 5. **Programs online.** `WatchNetwork` reads Windows' list of TCP connections twice a second and queues each
    program once. `Invoke-NetworkCheck` compares it with the known ones; `Get-OnlineId` ignores version numbers.
-6. **The window.** `Update-View` builds text lines and redraws only if they changed.
+6. **Keyboards that behave like a machine.** `OnRealKey` keeps the times of the latest keys of each real keyboard.
+   A press counts only after a release, so a key held down doesn't. `Invoke-KeyboardCheck` decides whether the
+   keyboard was already known, and `Invoke-CommandCheck` links command windows that open right after.
+7. **The window.** `Update-View` builds text lines and redraws only if they changed.
 
 ## How to make a change
 
@@ -92,5 +95,6 @@ Each prints `OK` lines and stops at the first failure. They use scratch settings
 
 See the [README](README.md#known-limits). In short: one real PC so far, and device blocking only in simulation.
 
-Ideas not done yet: a macOS version (a rewrite, because everything here is specific to Windows), signatures
+Ideas not done yet: asking before a new keyboard can type (needs administrator permission and a safe way out),
+a macOS version (a rewrite, because everything here is specific to Windows), signatures
 for the software of other brands.

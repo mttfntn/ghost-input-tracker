@@ -14,7 +14,7 @@
 
 $ErrorActionPreference = 'Stop'
 $appName = 'Ghost Input Tracker'
-$appVersion = '1.1.0'       # Also read by build.py and by the release workflow
+$appVersion = '1.2.0'       # Also read by build.py and by the release workflow
 $launcher = Join-Path $PSScriptRoot 'Ghost Input Tracker.bat'
 
 # Log and settings live in the user's folder. The variable is for the tests, which must not touch the real ones.
@@ -51,6 +51,12 @@ public class InputDevice
     internal byte[] Preparsed;      // Controller layout
     internal List<int[]> Axes;      // { usage page, usage, range, last value }
     internal string Buttons = "";
+
+    internal DateTime Connected = DateTime.MinValue;    // Only for devices that appear while the program runs
+    internal bool Released = true;                      // Has a key been released since the last one counted?
+    internal int EarlyKeys;                             // Keys pressed since it was connected
+    internal readonly Queue<uint> Rhythm = new Queue<uint>();   // Times of the latest keys, never which ones
+    internal DateTime LastWarning = DateTime.MinValue;
 
     internal void Touch(string detail)
     {
@@ -508,13 +514,22 @@ public static class InputGuard
     // Paths of the programs connected right now
     public static string[] OnlineNow() { return onlineNow; }
 
-    // --- Programs launched by Claude, directly or through a terminal it opened
+    // --- New programs: those launched by Claude, directly or through a terminal it opened, and command windows
+
+    private static readonly string[] commandPrograms = { "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "wt.exe", "mshta.exe", "wscript.exe", "cscript.exe" };
+    private static readonly Queue<string> commandEvents = new Queue<string>();
+
+    // Each entry is the name of a command window or script host that has just started
+    public static string[] TakeCommandEvents()
+    {
+        lock (commandEvents) { string[] all = commandEvents.ToArray(); commandEvents.Clear(); return all; }
+    }
 
     private static readonly Queue<string> claudeEvents = new Queue<string>();
 
     private static bool IsClaude(string name) { return name.StartsWith("claude", StringComparison.OrdinalIgnoreCase); }
 
-    private static void WatchClaude()
+    private static void WatchPrograms()
     {
         Dictionary<uint, PROCESSENTRY32> known = null;
         while (true)
@@ -532,12 +547,12 @@ public static class InputGuard
                 {
                     if (known == null || known.ContainsKey(p.pid) || IsClaude(p.name) || p.name.ToLowerInvariant() == "conhost.exe") continue;
                     PROCESSENTRY32 up = p;
-                    for (int depth = 0; depth < 12 && all.TryGetValue(up.parent, out up); depth++)
-                    {
-                        if (!IsClaude(up.name)) continue;
+                    bool byClaude = false;
+                    for (int depth = 0; depth < 12 && !byClaude && all.TryGetValue(up.parent, out up); depth++) byClaude = IsClaude(up.name);
+                    if (byClaude)
                         lock (claudeEvents) { if (claudeEvents.Count < 500) claudeEvents.Enqueue(up.pid + "|" + p.name); }
-                        break;
-                    }
+                    else if (Array.IndexOf(commandPrograms, p.name.ToLowerInvariant()) >= 0)
+                        lock (commandEvents) { if (commandEvents.Count < 100) commandEvents.Enqueue(p.name); }
                 }
                 known = all;
             }
@@ -588,7 +603,7 @@ public static class InputGuard
 
     // --- Activity of each real device
 
-    private static void OnRawInput(IntPtr input)
+    private static void OnRawInput(IntPtr input, uint time)
     {
         uint header = (uint)(8 + 2 * IntPtr.Size), size = 0;
         GetRawInputData(input, 0x10000003, null, ref size, header);
@@ -598,9 +613,10 @@ public static class InputGuard
 
         IntPtr handle = IntPtr.Size == 8 ? new IntPtr(BitConverter.ToInt64(data, 8)) : new IntPtr(BitConverter.ToInt32(data, 8));
         InputDevice d;
-        lock (devices) { if (!devices.TryGetValue(handle, out d)) return; }
-
         int type = BitConverter.ToInt32(data, 0), at = (int)header;
+        lock (devices) { devices.TryGetValue(handle, out d); }
+        if (d == null) d = Adopt(handle, type);
+        if (d == null) return;
         if (type == 0)
         {
             int buttons = BitConverter.ToUInt16(data, at + 4);
@@ -611,7 +627,9 @@ public static class InputGuard
         else if (type == 1)
         {
             // Bit 0 = key released. The key code is deliberately not read.
-            if ((BitConverter.ToUInt16(data, at + 2) & 1) == 0) { d.Keys++; d.Touch("key press"); }
+            bool pressed = (BitConverter.ToUInt16(data, at + 2) & 1) == 0;
+            if (pressed) { d.Keys++; d.Touch("key press"); }
+            OnRealKey(d, pressed, time);
         }
         else
         {
@@ -630,6 +648,57 @@ public static class InputGuard
                 OnController(d, report);
             }
         }
+    }
+
+    // --- Keyboards that behave like a machine: only the times of the keys are used
+
+    private const int BurstKeys = 20, BurstTime = 800;      // 25 keys a second: nobody types a whole line that fast
+    private const int EarlyKeys = 8, EarlySeconds = 30;
+    private static readonly Queue<string> keyboardEvents = new Queue<string>();
+
+    private static void OnRealKey(InputDevice d, bool pressed, uint time)
+    {
+        if (!pressed) { d.Released = true; return; }
+        // A key held down repeats by itself, without releases in between
+        if (!d.Released) return;
+        d.Released = false;
+
+        double age = (DateTime.Now - d.Connected).TotalSeconds;
+        if (d.Connected != DateTime.MinValue && age < EarlySeconds && ++d.EarlyKeys == EarlyKeys)
+            lock (keyboardEvents) { keyboardEvents.Enqueue("early|" + (int)Math.Ceiling(age) + "|" + d.Path); }
+
+        d.Rhythm.Enqueue(time);
+        if (d.Rhythm.Count < BurstKeys) return;
+        uint duration = unchecked(time - d.Rhythm.Dequeue());
+        if (duration > BurstTime || (DateTime.Now - d.LastWarning).TotalSeconds < 10) return;
+        d.LastWarning = DateTime.Now;
+        lock (keyboardEvents) { keyboardEvents.Enqueue("fast|" + duration + "|" + d.Path); }
+    }
+
+    // Each entry is "early|seconds since it was connected|path" or "fast|milliseconds for 20 keys|path"
+    public static string[] TakeKeyboardEvents()
+    {
+        lock (keyboardEvents) { string[] all = keyboardEvents.ToArray(); keyboardEvents.Clear(); return all; }
+    }
+
+    // A device that sends input before it has been listed: a malicious one can start within a second.
+    // Its name is read later by RefreshDevices, because this runs where every key passes.
+    private static InputDevice Adopt(IntPtr handle, int type)
+    {
+        if (handle == IntPtr.Zero || type > 1) return null;
+        InputDevice d = new InputDevice { Kind = type == 0 ? "Mouse" : "Keyboard", Path = DevicePath(handle), Connected = DateTime.Now };
+        if (d.Path == "") return null;
+        lock (devices) { devices[handle] = d; }
+        return d;
+    }
+
+    private static string DevicePath(IntPtr handle)
+    {
+        uint length = 0;
+        GetRawInputDeviceInfo(handle, 0x20000007, (StringBuilder)null, ref length);
+        StringBuilder path = new StringBuilder((int)length + 1);
+        GetRawInputDeviceInfo(handle, 0x20000007, path, ref length);
+        return path.ToString();
     }
 
     // Controllers send reports nonstop, so only real changes count as activity
@@ -707,6 +776,8 @@ public static class InputGuard
         finally { CloseHandle(file); }
     }
 
+    private static volatile bool listedOnce;     // Devices found by the first listing were already connected
+
     // Lists mice, keyboards, controllers, Stream Decks, pens and touch devices
     public static InputDevice[] RefreshDevices()
     {
@@ -725,14 +796,11 @@ public static class InputGuard
             {
                 string kind = list[i].type == 0 ? "Mouse" : list[i].type == 1 ? "Keyboard" : HidKind(handle);
                 if (kind == null) continue;
-                uint length = 0;
-                GetRawInputDeviceInfo(handle, 0x20000007, (StringBuilder)null, ref length);
-                StringBuilder path = new StringBuilder((int)length + 1);
-                GetRawInputDeviceInfo(handle, 0x20000007, path, ref length);
-                d = new InputDevice { Kind = kind, Path = path.ToString() };
-                d.Product = ReadProduct(d.Path);
+                d = new InputDevice { Kind = kind, Path = DevicePath(handle) };
+                if (listedOnce) d.Connected = DateTime.Now;
                 if (kind == "Controller") LoadController(handle, d);
             }
+            if (d.Product == null) d.Product = ReadProduct(d.Path);
             now[handle] = d;
         }
         lock (devices)
@@ -740,6 +808,7 @@ public static class InputGuard
             devices.Clear();
             foreach (KeyValuePair<IntPtr, InputDevice> pair in now) devices[pair.Key] = pair.Value;
         }
+        listedOnce = true;
         InputDevice[] result = new InputDevice[now.Count];
         now.Values.CopyTo(result, 0);
         return result;
@@ -810,9 +879,9 @@ public static class InputGuard
 
     public static bool Start()
     {
-        Thread claude = new Thread(WatchClaude);
-        claude.IsBackground = true;
-        claude.Start();
+        Thread programs = new Thread(WatchPrograms);
+        programs.IsBackground = true;
+        programs.Start();
         Thread network = new Thread(WatchNetwork);
         network.IsBackground = true;
         network.Start();
@@ -838,7 +907,7 @@ public static class InputGuard
             {
                 if (msg.message == 0xFF)
                 {
-                    try { OnRawInput(msg.lParam); } catch (Exception e) { LastError = e.Message; }
+                    try { OnRawInput(msg.lParam, msg.time); } catch (Exception e) { LastError = e.Message; }
                 }
                 DispatchMessage(ref msg);
             }
@@ -888,6 +957,18 @@ function Get-RegistryName([string]$InstanceId) {
     return 'Unnamed device'
 }
 
+# "\\?\HID#a#b#{guid}", the path Windows gives to programs, as "HID\a\b", its name in Device Manager
+function ConvertTo-InstanceId([string]$Path) {
+    return ($Path -replace '^\\\\\?\\' -replace '#\{[^#]*$').Replace('#', '\')
+}
+
+# The key of a device in $devices and in the list of known ones
+function Get-DeviceId([string]$Type, [string]$Path) {
+    $usb = Get-VendorProduct $Path
+    if ($usb) { return "$Type|$usb" }
+    return "$Type|$Path"
+}
+
 # Vendor and product codes in a device path, as "046D:B023". They identify a model, not a single unit.
 function Get-VendorProduct([string]$Text) {
     if ($Text -match 'VID[_&](?:[0-9A-F]{2}){0,2}([0-9A-F]{4}).PID[_&]([0-9A-F]{4})') { return "$($Matches[1]):$($Matches[2])".ToUpper() }
@@ -922,7 +1003,7 @@ function Get-Devices {
     foreach ($d in [InputGuard]::RefreshDevices()) {
         if ($d.Kind -eq 'Logitech buttons') { continue }   # Part of the mouse, not a device of its own
         $usb = Get-VendorProduct $d.Path
-        $id = if ($usb) { "$($d.Kind)|$usb" } else { "$($d.Kind)|$($d.Path)" }
+        $id = Get-DeviceId $d.Kind $d.Path
         if (-not $map.ContainsKey($id)) { $map[$id] = @{ Type = $d.Kind; Name = ''; Usb = $usb; Sources = @() } }
         $entry = $map[$id]
         $entry.Sources += $d
@@ -931,7 +1012,7 @@ function Get-Devices {
     foreach ($entry in $map.Values) {
         $path = $entry.Sources[0].Path
         if (-not $entry.Name) {
-            $entry.Name = Get-RegistryName (($path -replace '^\\\\\?\\' -replace '#\{[^#]*$').Replace('#', '\'))
+            $entry.Name = Get-RegistryName (ConvertTo-InstanceId $path)
         }
         if ($path -match '^\\\\\?\\ROOT#') { $entry.Name += ' (virtual)' }
     }
@@ -985,7 +1066,7 @@ function Set-BlockTargets($Map) {
         $target = $entry.UsbId
         if (-not $target -and $entry.Sources.Count) {
             # Bluetooth controllers: the parent covers all the functions of the device
-            $id = ($entry.Sources[0].Path -replace '^\\\\\?\\' -replace '#\{[^#]*$').Replace('#', '\')
+            $id = ConvertTo-InstanceId $entry.Sources[0].Path
             $chain = @([InputGuard]::Chain($id))
             if ($chain.Count -gt 1 -and $chain[1] -like 'BTH*') { $target = $chain[1] } elseif ($chain.Count) { $target = $chain[0] }
         }
@@ -1043,7 +1124,8 @@ $consent = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessMana
 
 # Is the camera or microphone turned off for all apps?
 function Test-CaptureBlocked([string]$Device) {
-    return (Get-ItemProperty -LiteralPath "$consent\$Device" -ErrorAction SilentlyContinue).Value -eq 'Deny'
+    # Read several times a second while the window is open: this way is much lighter than Get-ItemProperty
+    return [Microsoft.Win32.Registry]::GetValue("$($consent.Replace('HKCU:', 'HKEY_CURRENT_USER'))\$Device", 'Value', '') -eq 'Deny'
 }
 
 # Turns the camera or microphone off or on for all apps
@@ -1072,7 +1154,7 @@ function Invoke-UsbCheck {
     foreach ($line in [InputGuard]::TakeUsbEvents()) {
         if ($script:paused) { continue }
         $path = ($line -split '\|', 2)[1]
-        $id = ($path.Substring(1) -replace '^\\\\\?\\' -replace '#\{[^#]*$').Replace('#', '\')
+        $id = ConvertTo-InstanceId $path.Substring(1)
         $usb = Get-VendorProduct $id
         if (-not $usb) { continue }     # Hubs built into the PC
         $script:usbTime[$usb] = Get-Date
@@ -1083,6 +1165,48 @@ function Invoke-UsbCheck {
             Send-Alert 'USB DISCONNECTED' "$text, $($script:usbDrops[$usb]) time(s) since start" "usb|$usb"
         }
         else { Add-Entry 'USB CONNECTED' $text }
+    }
+}
+
+# --- Keyboards that behave like a machine. A malicious USB device presents itself as a keyboard, waits for
+# nothing, and types commands. It is recognized by when and how fast it types: what it types is not read.
+
+# For 30 seconds after something suspicious, a command window that opens is part of the same story
+function Set-Suspicion([string]$Reason) {
+    $script:suspicion = @{ Reason = $Reason; Since = Get-Date }
+}
+
+function Invoke-KeyboardCheck {
+    foreach ($line in [InputGuard]::TakeKeyboardEvents()) {
+        if ($script:paused) { continue }
+        $what, $value, $path = $line -split '\|', 3
+        $id = Get-DeviceId 'Keyboard' $path
+        $name = if ($script:devices.ContainsKey($id)) { $script:devices[$id].Name } else { Get-RegistryName (ConvertTo-InstanceId $path) }
+        $usb = Get-VendorProduct $path
+        if ($usb) { $name = "$name [$usb]" }
+        if ($what -eq 'fast') {
+            Send-Alert 'TYPING TOO FAST' "$name, 20 keys in $value ms: a person can't. Unplug it, unless it is a scanner or a security key" "fast|$id"
+            Set-Suspicion 'a keyboard typed too fast'
+        }
+        # A keyboard you already use may well type as soon as it wakes up or is plugged in
+        elseif (-not $script:known.ContainsKey($id) -or $script:newDevices.ContainsKey($id)) {
+            Send-Alert 'NEW KEYBOARD TYPING' "$name, $value s after it was connected. Unplug it, unless you are typing on it" "early|$id"
+            Set-Suspicion 'a new keyboard started typing'
+        }
+    }
+}
+
+function Invoke-CommandCheck {
+    $now = Get-Date
+    foreach ($name in [InputGuard]::TakeCommandEvents()) { $script:commandStarts += @{ Name = $name; Time = $now } }
+    # The window can be noticed a moment before the keyboard that opened it
+    $script:commandStarts = @($script:commandStarts | Where-Object { ($now - $_.Time).TotalSeconds -lt 5 })
+    if ($script:paused -or -not $script:suspicion) { return }
+    if (($now - $script:suspicion.Since).TotalSeconds -gt 30) { $script:suspicion = $null; return }
+    if ($script:commandStarts.Count) {
+        $names = @($script:commandStarts | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
+        Send-Alert 'COMMAND WINDOW OPENED' "$names, just after $($script:suspicion.Reason). Disconnect from the internet if it wasn't you"
+        $script:commandStarts = @()
     }
 }
 
@@ -1174,19 +1298,34 @@ function Save-Signatures {
     Set-Content -LiteralPath $signatureFile -Value $text -Encoding UTF8
 }
 
+# Marks documented in the source code of AutoHotkey (keyboard_mouse.h) and PowerToys (KeyboardManagerConstants.h)
+function Get-PublicMark([string]$Mark) {
+    $value = [Convert]::ToInt64($Mark.Substring(2), 16) -band 0xFFFFFFFFL
+    if ($value -ge 0xFFC3D3E9L -and $value -le 0xFFC3D450L) { return 'AutoHotkey' }
+    if ($value -in 0x11, 0x101, 0x111) { return 'PowerToys' }
+}
+
 # Name of the program, only when there is evidence for it. Known is false if any part is unexplained.
 function Get-Source([string]$Kind, $Marks) {
     $names = @(); $unknown = @()
     foreach ($m in $Marks) {
         if ($m.Button) { $names += $m.Button }
-        elseif ($m.Key -and $script:signatures.ContainsKey($m.Key)) { $names += $script:signatures[$m.Key] } else { $unknown += $m }
+        elseif ($m.Key -and $script:signatures.ContainsKey($m.Key)) { $names += $script:signatures[$m.Key] }
+        else { $unknown += $m }
     }
-    $label = @(@($names | Select-Object -Unique) + @(if ($unknown.Count) { 'UNKNOWN' })) -join ', '
+    if (-not $unknown.Count) {
+        $script:lastSource[$Kind] = @($names | Select-Object -Unique) -join ', '
+        return @{ Known = $true; Danger = $false; Text = $script:lastSource[$Kind] }
+    }
+    # A public mark gives a name, but not trust: scripts of the same program can be good or bad
+    $public = @($unknown | ForEach-Object { Get-PublicMark $_.Mark })
+    $others = @($unknown | Where-Object { -not (Get-PublicMark $_.Mark) })
+    $label = @(@($names + $public | Select-Object -Unique) + @(if ($others.Count) { 'UNKNOWN' })) -join ', '
     $script:lastSource[$Kind] = $label
-    if (-not $unknown.Count) { return @{ Known = $true; Text = $label } }
-    $open = @(@(Get-InputTools) + @(Get-RunningTrusted $Kind) + @((Get-ClaudeApps).Keys) | Where-Object { $_ } | Select-Object -Unique)
-    $values = @($unknown | ForEach-Object { $_.Mark } | Select-Object -Unique) -join ' '
     $danger = [bool]($unknown | Where-Object { $_.Action -in $alwaysAlert })
+    if (-not $others.Count) { return @{ Known = $false; Danger = $danger; Text = $label } }
+    $open = @(@(Get-InputTools) + @(Get-RunningTrusted $Kind) + @((Get-ClaudeApps).Keys) | Where-Object { $_ } | Select-Object -Unique)
+    $values = @($others | ForEach-Object { $_.Mark } | Select-Object -Unique) -join ' '
     return @{ Known = $false; Danger = $danger; Text = "$label, mark $values, open: $(if ($open.Count) { $open -join ', ' } else { 'no known program' })" }
 }
 
@@ -1577,6 +1716,8 @@ function Invoke-Check {
     Invoke-FileCheck
     Invoke-ClaudeCheck
     Invoke-NetworkCheck
+    Invoke-KeyboardCheck
+    Invoke-CommandCheck
     if ($script:tick % 4 -ne 0) { return }
 
     # Problems met by the listening threads, each reported once
@@ -1605,6 +1746,7 @@ function Invoke-Check {
             $who = Get-Source $kind $mine
             $counts = @($mine | Group-Object Action | ForEach-Object { "$($_.Name) x$(($_.Group | Measure-Object Count -Sum).Sum)" }) -join ', '
             $stopped = if ([InputGuard]::"BlockSoftware$kind") { ' BLOCKED' } else { '' }
+            if ($who.Danger -and -not $stopped) { Set-Suspicion 'an unknown program pressed Win+R or Win+X' }
             Send-InputEvent "SOFTWARE $($kind.ToUpper())$stopped" "$counts (in: $app, by: $($who.Text)$away)" (($who.Known -or $sources.Count) -and $idle -lt 120 -and -not $stopped -and -not $who.Danger)
         }
     }
@@ -1626,7 +1768,14 @@ function Invoke-Check {
             if ($now[$id].Type -eq 'Microphone' -or $script:known.ContainsKey($id)) {
                 if (-not (& $isRecent $now[$id].Usb)) { Add-Entry 'DEVICE CONNECTED' $text }
             }
-            else { Send-Alert 'NEW DEVICE' $text "device|$id" }
+            else {
+                # Its codes were already known with another function, and not from a moment ago
+                $usb = $now[$id].Usb
+                $grown = $now[$id].Type -in 'Keyboard', 'Mouse' -and $usb -and $script:oldCodes.ContainsKey($usb)
+                if ($grown) { $text += ', a device you already had that now also works as a ' + $now[$id].Type.ToLower() }
+                Send-Alert 'NEW DEVICE' $text "device|$id"
+                $script:newDevices[$id] = $true
+            }
             if (-not $script:known.ContainsKey($id)) { Add-KnownDevice $id $now[$id]; Save-KnownDevices }
         }
         foreach ($id in $script:devices.Keys) {
@@ -1941,6 +2090,7 @@ try {
     $viewKey = ''; $lines = @(); $created = @{}
     $usbDrops = @{}; $usbTime = @{}
     $problems = @{}; $logFailed = $false
+    $newDevices = @{}; $oldCodes = @{}; $suspicion = $null; $commandStarts = @()
     $files = New-Object InputDevice; $watchedFolder = ''
     # Without the file this is the first start: for a minute, programs that go online are saved without notifications
     $onlineLast = ''; $onlineKnown = @{}; $onlineSetup = $null
@@ -2103,6 +2253,7 @@ try {
     Update-View
     $tray.Visible = $true
     Compare-KnownDevices
+    foreach ($id in $known.Keys) { $usb = $id.Split('|')[1]; if ($usb -match '^[0-9A-F]{4}:[0-9A-F]{4}$') { $oldCodes[$usb] = $true } }
     $tray.ShowBalloonTip(3000, $appName, 'Monitoring. Click the ghost icon to open.', [System.Windows.Forms.ToolTipIcon]::Info)
 
     $timer = New-Object System.Windows.Forms.Timer
