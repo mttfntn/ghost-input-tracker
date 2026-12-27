@@ -6,26 +6,26 @@
 # --- Keys pressed by programs: shortcuts have a name, text never does
 
 $keyAction = [InputGuard].GetMethod('KeyAction', $private)
-# Positive = key pressed, negative = key released
+# Positive = key pressed, negative = key released. Call it with @(...): without it, 5.1 takes -0x5A as text.
 function Get-KeyActions([int[]]$Keys) {
     $names = foreach ($key in $Keys) { $keyAction.Invoke($null, @([math]::Abs($key), ($key -gt 0))) }
     return @($names | Where-Object { $_ }) -join ' | '
 }
 $ctrl = 0xA2; $alt = 0xA4; $altGr = 0xA5; $shift = 0xA0; $win = 0x5B
 
-Assert-Equal (Get-KeyActions $ctrl, 0x5A, -0x5A, -$ctrl) 'Ctrl+Z' 'shortcut with Ctrl'
-Assert-Equal (Get-KeyActions $alt, 9, -9, -$alt) 'Alt+Tab' 'shortcut with Alt'
-Assert-Equal (Get-KeyActions $win, 0x52, -0x52, -$win) 'Win+R' 'shortcut with Win'
-Assert-Equal (Get-KeyActions $ctrl, $shift, 0x1B, -0x1B, -$shift, -$ctrl) 'Ctrl+Shift+Esc' 'shortcut with two modifiers'
-Assert-Equal (Get-KeyActions $win, -$win) 'Win' 'Win pressed alone'
-Assert-Equal (Get-KeyActions 0x74, 0xAF, 0x0D) 'F5 | Volume Up | Enter' 'special keys'
-Assert-Equal (Get-KeyActions $shift, 0x41, -0x41, -$shift, 0x42, -0x42, 0x31, -0x31) 'text | text | text' 'letters and numbers stay hidden'
-Assert-Equal (Get-KeyActions $ctrl, $altGr, 0xC0, -0xC0, 0x45, -0x45, -$altGr, -$ctrl) 'text | text' 'characters typed with AltGr stay hidden'
-Assert-Equal (Get-KeyActions $alt, 0x61, -0x61, 0x62, -0x62, -$alt) 'text | text' 'Alt codes stay hidden'
-Assert-Equal (Get-KeyActions 0xE7, 0x20) 'text | text' 'Unicode input and space stay hidden'
-[void](Get-KeyActions $ctrl); Start-Sleep -Milliseconds 2200
-Assert-Equal (Get-KeyActions 0x41, -0x41) 'text' 'a missed release of Ctrl does not reveal text'
-[void](Get-KeyActions (-$ctrl))
+Assert-Equal (Get-KeyActions @($ctrl, 0x5A, -0x5A, -$ctrl)) 'Ctrl+Z' 'shortcut with Ctrl'
+Assert-Equal (Get-KeyActions @($alt, 9, -9, -$alt)) 'Alt+Tab' 'shortcut with Alt'
+Assert-Equal (Get-KeyActions @($win, 0x52, -0x52, -$win)) 'Win+R' 'shortcut with Win'
+Assert-Equal (Get-KeyActions @($ctrl, $shift, 0x1B, -0x1B, -$shift, -$ctrl)) 'Ctrl+Shift+Esc' 'shortcut with two modifiers'
+Assert-Equal (Get-KeyActions @($win, -$win)) 'Win' 'Win pressed alone'
+Assert-Equal (Get-KeyActions @(0x74, 0xAF, 0x0D)) 'F5 | Volume Up | Enter' 'special keys'
+Assert-Equal (Get-KeyActions @($shift, 0x41, -0x41, -$shift, 0x42, -0x42, 0x31, -0x31)) 'text | text | text' 'letters and numbers stay hidden'
+Assert-Equal (Get-KeyActions @($ctrl, $altGr, 0xC0, -0xC0, 0x45, -0x45, -$altGr, -$ctrl)) 'text | text' 'characters typed with AltGr stay hidden'
+Assert-Equal (Get-KeyActions @($alt, 0x61, -0x61, 0x62, -0x62, -$alt)) 'text | text' 'Alt codes stay hidden'
+Assert-Equal (Get-KeyActions @(0xE7, 0x20)) 'text | text' 'Unicode input and space stay hidden'
+[void](Get-KeyActions @($ctrl)); Start-Sleep -Milliseconds 2200
+Assert-Equal (Get-KeyActions @(0x41, -0x41)) 'text' 'a missed release of Ctrl does not reveal text'
+[void](Get-KeyActions @(-$ctrl))
 
 # --- Who generated the input
 

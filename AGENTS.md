@@ -62,6 +62,6 @@ No test framework: each test prints `OK ...` and throws on failure.
 ## Git
 
 `origin` is <https://github.com/mttfntn/ghost-input-tracker>, default branch `main`. Not a fork.
-Author `Matteo Fontana <matteofontana@mttfntn.com>`. No AI attribution in commits, tags, pull requests or
+Commits carry the owner's name and email (see the first commit). No AI attribution in commits, tags, pull requests or
 release notes: no `Co-Authored-By`, no "Generated with".
 Issue forms, the pull-request template and the workflows are in `.github`; also `CONTRIBUTING.md` and `SECURITY.md`.
