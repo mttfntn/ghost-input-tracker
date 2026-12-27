@@ -1,0 +1,73 @@
+name: Bug report
+description: Something does not work as described in the README
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please check the [good to know](https://github.com/mttfntn/ghost-input-tracker#good-to-know) and [known limits](https://github.com/mttfntn/ghost-input-tracker#known-limits) sections first, and whether an issue for the same problem already exists. Security problems: please use [private reporting](https://github.com/mttfntn/ghost-input-tracker/security/advisories/new) instead.
+
+        **The log contains names of files, folders and programs. Remove anything personal before you paste it.**
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: In the title of the window.
+      placeholder: "Ghost Input Tracker 1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 25H2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: What is it about?
+      options:
+        - A device is missing, has the wrong name or never becomes active
+        - Input shown with the wrong program, or an alert that should not be there
+        - Something that happened and was not reported
+        - Blocking or unblocking
+        - The window, the icon or starting the program
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device or program involved
+      description: Model, how it is connected, and its software if it has any.
+      placeholder: "Logitech MX Master 3, Bluetooth, Options+"
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead. Screenshots help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the window
+        2. Press the side button of the mouse
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: Click [log] in the window and copy only the lines about the problem.
+      render: text

@@ -1,0 +1,37 @@
+name: Tests
+
+# Every push to main and pull request, and before a release: the rules, the package, and the real
+# program with Windows PowerShell 5.1, the version included in Windows.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Rules
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_logic.ps1
+
+      - name: Package and documents
+        run: python tests\test_package.py
+
+      - name: The real program
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\test_windows.ps1

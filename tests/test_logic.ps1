@@ -1,0 +1,125 @@
+# Rules of the program: what is shown, learned, trusted and remembered. No window, no real device.
+# Usage: powershell -ExecutionPolicy Bypass -File tests\test_logic.ps1
+
+. (Join-Path $PSScriptRoot 'helpers.ps1')
+
+# --- Keys pressed by programs: shortcuts have a name, text never does
+
+$keyAction = [InputGuard].GetMethod('KeyAction', $private)
+# Positive = key pressed, negative = key released
+function Get-KeyActions([int[]]$Keys) {
+    $names = foreach ($key in $Keys) { $keyAction.Invoke($null, @([math]::Abs($key), ($key -gt 0))) }
+    return @($names | Where-Object { $_ }) -join ' | '
+}
+$ctrl = 0xA2; $alt = 0xA4; $altGr = 0xA5; $shift = 0xA0; $win = 0x5B
+
+Assert-Equal (Get-KeyActions $ctrl, 0x5A, -0x5A, -$ctrl) 'Ctrl+Z' 'shortcut with Ctrl'
+Assert-Equal (Get-KeyActions $alt, 9, -9, -$alt) 'Alt+Tab' 'shortcut with Alt'
+Assert-Equal (Get-KeyActions $win, 0x52, -0x52, -$win) 'Win+R' 'shortcut with Win'
+Assert-Equal (Get-KeyActions $ctrl, $shift, 0x1B, -0x1B, -$shift, -$ctrl) 'Ctrl+Shift+Esc' 'shortcut with two modifiers'
+Assert-Equal (Get-KeyActions $win, -$win) 'Win' 'Win pressed alone'
+Assert-Equal (Get-KeyActions 0x74, 0xAF, 0x0D) 'F5 | Volume Up | Enter' 'special keys'
+Assert-Equal (Get-KeyActions $shift, 0x41, -0x41, -$shift, 0x42, -0x42, 0x31, -0x31) 'text | text | text' 'letters and numbers stay hidden'
+Assert-Equal (Get-KeyActions $ctrl, $altGr, 0xC0, -0xC0, 0x45, -0x45, -$altGr, -$ctrl) 'text | text' 'characters typed with AltGr stay hidden'
+Assert-Equal (Get-KeyActions $alt, 0x61, -0x61, 0x62, -0x62, -$alt) 'text | text' 'Alt codes stay hidden'
+Assert-Equal (Get-KeyActions 0xE7, 0x20) 'text | text' 'Unicode input and space stay hidden'
+[void](Get-KeyActions $ctrl); Start-Sleep -Milliseconds 2200
+Assert-Equal (Get-KeyActions 0x41, -0x41) 'text' 'a missed release of Ctrl does not reveal text'
+[void](Get-KeyActions (-$ctrl))
+
+# --- Who generated the input
+
+$recent = New-Object System.Collections.Generic.List[object]
+$lastSource = @{}; $offset = 0; $problems = @{}
+function Get-InputTools { 'Logitech Options+' }
+function Get-ClaudeApps { @{} }
+function Show-Notice { }
+
+# Feeds the program what the listening thread would have collected
+$marks = [InputGuard].GetField('marks', $private).GetValue($null)
+function Set-Marks([string[]]$Keys) { $marks.Clear(); foreach ($key in $Keys) { $marks[$key] = 1 } }
+function Get-SourceOf([string]$Kind, [string[]]$Keys) {
+    Set-Marks $Keys
+    return Get-Source $Kind @([InputGuard]::TakeMarks() | ForEach-Object { ConvertFrom-Mark $_ })
+}
+function Invoke-Learn([string]$Name, [string[]]$Keys) {
+    Start-Learn $Name
+    Set-Marks $Keys
+    $script:learn.Until = Get-Date
+    $script:recent.Clear()
+    Update-Learn
+    return @($script:recent | ForEach-Object { $_.Label } | Sort-Object) -join ', '
+}
+
+$signatures = Read-Signatures
+Assert-Equal (Invoke-Learn 'Mouse tool' 'Mouse|0x0|back click|', 'Keyboard|0x0|Ctrl+Z|') 'LEARNED, LEARNED' 'harmless actions are learned'
+Assert-Equal (Invoke-Learn 'Mouse tool' 'Mouse|0x0|left click|', 'Mouse|0x0|movement|', 'Keyboard|0x0|text|', 'Keyboard|0x0|Win+R|') 'NO SIGNATURE, NO SIGNATURE, NO SIGNATURE, NO SIGNATURE' 'dangerous actions are never learned'
+Assert-Equal (Invoke-Learn 'Marked tool' 'Mouse|0x77|left click|') 'LEARNED' 'a mark is learned for any action'
+Assert-Equal (Invoke-Learn 'Other tool' 'Mouse|0x0|back click|') 'SAME SIGNATURE' 'two programs with the same signature'
+Assert-Equal (Invoke-Learn 'Mouse tool' 'Keyboard|0x0|Ctrl+Y|Logitech Options+') 'CONFIRMED' 'a real button needs no learning'
+Assert-Equal (Invoke-Learn 'Silent tool' @()) 'NOT LEARNED' 'a program that sends nothing'
+
+$signatures = Read-Signatures
+Assert-Equal $signatures.Count 3 'signatures are saved and read back'
+Assert-Equal (Get-SourceOf Mouse 'Mouse|0x0|back click|').Text 'Mouse tool' 'learned action'
+Assert-Equal (Get-SourceOf Mouse 'Mouse|0x77|movement|').Text 'Marked tool' 'learned mark'
+Assert-Equal (Get-SourceOf Keyboard 'Keyboard|0x0|text|Logitech Options+').Text 'Logitech Options+' 'a real button names its software'
+$unknown = Get-SourceOf Mouse 'Mouse|0x0|back click|', 'Mouse|0x0|left click|'
+Assert-Equal $unknown.Known $false 'one unexplained action makes the input unknown'
+Assert-Equal $lastSource.Mouse 'Mouse tool, UNKNOWN' 'the window shows both'
+Assert-Equal (Get-SourceOf Keyboard 'Keyboard|0x0|Win+R|').Danger $true 'Win+R from an unknown program is dangerous'
+Assert-Equal (Get-SourceOf Keyboard 'Keyboard|0x0|text|').Danger $false 'text from an unknown program is not'
+
+# --- Trusted programs
+
+Set-Content -LiteralPath $trustFile -Encoding UTF8 -Value '# comment', 'StreamDeck = keyboard', '*\my-remote\* = keyboard, mouse', 'OldFormat'
+$deck = [pscustomobject]@{ Id = 'C:\E\StreamDeck.exe'; Name = 'StreamDeck'; Path = 'C:\E\StreamDeck.exe'; Label = 'StreamDeck' }
+$remote = [pscustomobject]@{ Id = 'C:\p\my-remote\adb.exe'; Name = 'adb'; Path = 'C:\p\my-remote\adb.exe'; Label = 'adb' }
+$old = [pscustomobject]@{ Id = 'OldFormat'; Name = 'OldFormat'; Path = $null; Label = 'OldFormat' }
+$equals = [pscustomobject]@{ Id = 'C:\a=b\x.exe'; Name = 'x'; Path = 'C:\a=b\x.exe'; Label = 'x' }
+function Get-Programs { $deck, $remote, $old, $equals }
+Assert-Equal ((Get-RunningTrusted Keyboard) -join ', ') 'my-remote, OldFormat, StreamDeck' 'trusted for the keyboard'
+Assert-Equal ((Get-RunningTrusted Mouse) -join ', ') 'my-remote, OldFormat' 'trusted for the mouse'
+Switch-Trust $deck Mouse; Switch-Trust $equals Mouse
+Assert-Equal ((Get-RunningTrusted Mouse) -join ', ') 'my-remote, OldFormat, StreamDeck, x' 'permission added'
+Switch-Trust $deck Mouse; Switch-Trust $equals Mouse
+Assert-Equal ((Get-RunningTrusted Mouse) -join ', ') 'my-remote, OldFormat' 'permission removed'
+Assert-Equal ((Get-RunningTrusted Keyboard) -join ', ') 'my-remote, OldFormat, StreamDeck' 'the other permission is untouched'
+
+# --- Known devices
+
+$devices = @{ 'Mouse|1:1' = @{ Type = 'Mouse'; Name = 'A'; Usb = '1:1' }; 'Microphone|m' = @{ Type = 'Microphone'; Name = 'M' } }
+function Get-StartEvents {
+    $script:known = @{}; $script:lastNotice = @{}; $script:alert = $false; $script:recent.Clear()
+    Compare-KnownDevices
+    return "$(@($script:recent | ForEach-Object { $_.Label }) -join ', ') alert=$script:alert"
+}
+Assert-Equal (Get-StartEvents) 'FIRST START alert=False' 'first start saves what is connected'
+Assert-Equal (Get-StartEvents) ' alert=False' 'same devices, nothing to say'
+$devices['Microphone|n'] = @{ Type = 'Microphone'; Name = 'N' }
+Assert-Equal (Get-StartEvents) 'NEW DEVICE alert=False' 'a new microphone is logged without an alert'
+$devices['Keyboard|2:2'] = @{ Type = 'Keyboard'; Name = 'B'; Usb = '2:2' }
+Assert-Equal (Get-StartEvents) 'NEW DEVICE alert=True' 'a new keyboard raises an alert'
+Assert-Equal (Get-StartEvents) ' alert=False' 'and only once'
+
+# --- Device codes and log
+
+Assert-Equal (Get-VendorProduct '\\?\USB#VID_054C&PID_0CE6#5&1#{x}') '054C:0CE6' 'codes of a USB device'
+Assert-Equal (Get-VendorProduct 'HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0CE6') '054C:0CE6' 'codes of a Bluetooth device'
+Assert-Equal (Get-VendorProduct 'HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02046D_PID&B023_REV&0015') '046D:B023' 'codes of a Bluetooth LE device'
+
+$recent.Clear(); Remove-Item -LiteralPath $logFile -ErrorAction SilentlyContinue
+Add-Entry 'SOFTWARE KEYBOARD (expected)' 'one' 'info' $true
+Add-Entry 'SOFTWARE KEYBOARD (expected)' 'two' 'info' $true
+Add-Entry 'USB DISCONNECTED' 'a device' 'alert'
+Assert-Equal "$($recent.Count) rows, x$($recent[1].Count)" '2 rows, x2' 'repeated events share a row'
+Assert-Equal @(Get-Content -LiteralPath $logFile).Count 3 'the log keeps them all'
+$recent.Clear(); Import-Log
+Assert-Equal (@($recent | ForEach-Object { $_.Level }) -join ', ') 'alert, info, info' 'the log is read back after a restart'
+
+$logFile = Join-Path $dataFolder 'missing-folder/file.log'; $recent.Clear(); $logFailed = $false
+Add-Entry 'A'; Add-Entry 'B'
+Assert-Equal (@($recent | Where-Object { $_.Label -eq 'WARNING' }).Count) 1 'a log that cannot be written is reported once'
+
+Remove-Item -LiteralPath $dataFolder -Recurse -Force
+Write-Host 'All logic tests passed'

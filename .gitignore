@@ -1,0 +1,11 @@
+dist/
+__pycache__/
+*.pyc
+
+# Log and settings: they live in the user's folder, never commit a copy
+*.log
+blocked-devices.txt
+known-devices.txt
+signatures.txt
+trusted-programs.txt
+watched-folder.txt
