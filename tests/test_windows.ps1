@@ -69,6 +69,16 @@ try {
     [Native]::mouse_event(0x1, 5, 5, 0, [UIntPtr]::Zero)
     Wait-Line 'SOFTWARE MOUSE  .*movement x\d+.*by: UNKNOWN' 'raises an alert when an unknown program moves the mouse'
 
+    [Native]::keybd_event(0x47, 0, 0, [UIntPtr]::new(0xFFC3D44DL)); [Native]::keybd_event(0x47, 0, 2, [UIntPtr]::new(0xFFC3D44DL))
+    Wait-Line 'SOFTWARE KEYBOARD.*by: AutoHotkey' 'recognizes the mark of AutoHotkey'
+
+    # Win+R from an unknown program, then a command window: two steps of the same attack
+    Send-Keys 0x5B, 0x52
+    Wait-Line 'SOFTWARE KEYBOARD  .*Win\+R' 'raises an alert for Win+R from an unknown program'
+    Start-Process cmd.exe -ArgumentList '/c ping -n 4 127.0.0.1' -WindowStyle Hidden
+    Wait-Line 'COMMAND WINDOW OPENED  cmd\.exe, just after an unknown program pressed' 'links the command window that opens after it'
+    Send-Keys 0x1B                                          # Closes the Run window
+
     # Files
     $file = Join-Path $watched 'test file.txt'
     Set-Content -LiteralPath $file -Value 'one'
