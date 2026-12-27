@@ -6,7 +6,7 @@ Only the latest release receives fixes. It supports Windows 11 and Windows 10 ve
 
 ## What counts as a security problem
 
-The program listens to input events and can disable devices. For example: text typed by a program, or keys
+The program listens to input events, reads the list of connections and can disable devices. For example: text typed by a program, or keys
 pressed on a real keyboard, ending up in the window, the log or a file; a way for another program to make it
 run a command or disable a device; or `[block]` being offered for something the mouse or keyboard depends on.
 

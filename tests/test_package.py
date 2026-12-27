@@ -52,6 +52,6 @@ personal = re.compile(r"[A-Z]:\\+Users\\+(?!Public)\w|/Users/\w|/home/\w")
 for name, text in texts.items():
     ok(not personal.search(text), f"{name}: no personal folder")
 data = [name for name in tracked if name.endswith(".log") or Path(name).name in {
-    "known-devices.txt", "trusted-programs.txt", "signatures.txt", "blocked-devices.txt", "watched-folder.txt"}]
+    "known-devices.txt", "known-programs.txt", "trusted-programs.txt", "signatures.txt", "blocked-devices.txt", "watched-folder.txt"}]
 ok(not data, "no log or settings in the repository")
 print("All package tests passed")

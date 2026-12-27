@@ -10,6 +10,8 @@ $watched = Join-Path $data 'watched folder'
 $log = Join-Path $data 'ghost-input-tracker.log'
 [void](New-Item -ItemType Directory -Path $watched -Force)
 Set-Content -LiteralPath (Join-Path $data 'watched-folder.txt') -Value $watched -Encoding UTF8
+# With this file the program skips the first minute, in which it only saves who goes online
+Set-Content -LiteralPath (Join-Path $data 'known-programs.txt') -Value '# test' -Encoding UTF8
 $env:GHOST_INPUT_TRACKER_DATA = $data
 
 Add-Type -TypeDefinition @'
@@ -73,6 +75,12 @@ try {
     Wait-Line 'FILE CREATED  test file\.txt' 'sees a new file'
     Remove-Item -LiteralPath $file
     Wait-Line 'FILE DELETED  test file\.txt' 'sees a deleted file'
+
+    # A program in the temporary folder that goes online: a renamed copy of curl, slow enough to be seen
+    $tool = Join-Path $data 'odd-tool.exe'
+    Copy-Item -LiteralPath (Join-Path $env:windir 'System32\curl.exe') -Destination $tool
+    Start-Process -FilePath $tool -ArgumentList '--silent --max-time 8 --limit-rate 2k --output NUL https://github.com' -WindowStyle Hidden
+    Wait-Line 'NEW ONLINE PROGRAM  odd-tool\.exe, from an unusual folder: .* port 443' 'reports a program that goes online from an unusual folder'
 
     # Use of the processor with the window closed, then open
     $process = Get-Process -Id @(Get-App)[0].ProcessId

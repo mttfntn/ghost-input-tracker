@@ -121,5 +121,40 @@ $logFile = Join-Path $dataFolder 'missing-folder/file.log'; $recent.Clear(); $lo
 Add-Entry 'A'; Add-Entry 'B'
 Assert-Equal (@($recent | Where-Object { $_.Label -eq 'WARNING' }).Count) 1 'a log that cannot be written is reported once'
 
+# --- Programs that go online
+
+$isInternet = [InputGuard].GetMethod('IsInternet', $private)
+function Get-PublicAddresses([string[]]$Addresses) { @($Addresses | Where-Object { $isInternet.Invoke($null, @([Net.IPAddress]::Parse($_))) }) -join ' ' }
+Assert-Equal (Get-PublicAddresses '127.0.0.1', '10.0.0.5', '172.16.0.1', '172.31.9.9', '192.168.1.7', '169.254.1.1', '100.64.0.1', '0.0.0.0', '239.1.1.1', '::1', 'fe80::1', 'fd00::1', '::ffff:192.168.1.7') '' 'home addresses are not the internet'
+Assert-Equal (Get-PublicAddresses '8.8.8.8', '172.32.0.1', '100.128.0.1', '2606:4700::1111', '::ffff:8.8.8.8') '8.8.8.8 172.32.0.1 100.128.0.1 2606:4700::1111 ::ffff:8.8.8.8' 'public addresses are'
+
+Assert-Equal (Get-OnlineId 'C:\Apps\Discord\app-1.0.9\Discord.exe') (Get-OnlineId 'C:\Apps\Discord\app-1.0.12\Discord.exe') 'an update is the same program'
+Assert-Equal (Get-OnlineId 'C:\Program Files\WindowsApps\Tool_1.2.3.0_x64__abc\t.exe') 'c:\program files\windowsapps\tool_*_x64__abc\t.exe' 'also for apps from the Store'
+Assert-Equal ((Get-OnlineId 'C:\a\one.exe') -eq (Get-OnlineId 'C:\b\one.exe')) $false 'the same name in another folder is another program'
+
+$logFile = Join-Path $dataFolder 'ghost-input-tracker.log'; $logFailed = $false; $paused = $false; $lastNotice = @{}
+$events = [InputGuard].GetField('onlineEvents', $private).GetValue($null)
+function Get-OnlineEvents([string[]]$Paths) {
+    foreach ($path in $Paths) { $events.Enqueue("$path|8.8.8.8 port 443") }
+    $script:recent.Clear(); $script:alert = $false
+    Invoke-NetworkCheck
+    return "$(@($script:recent | ForEach-Object { "$($_.Label) $($_.Level)" }) -join ', ') alert=$script:alert"
+}
+# Split-Path needs the separator of this system
+$folder = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'C:\Apps' } else { '/Apps' }
+$slash = [IO.Path]::DirectorySeparatorChar
+$onlineKnown = @{}; $onlineSetup = (Get-Date).AddMinutes(1)
+Assert-Equal (Get-OnlineEvents "$folder${slash}browser.exe") ' alert=False' 'the first minute only saves'
+Assert-Equal (Get-OnlineEvents 'C:\Users\Public\x.exe') 'NEW ONLINE PROGRAM alert alert=True' 'but an unusual folder is always reported'
+$onlineSetup = (Get-Date).AddSeconds(-1)
+Assert-Equal (Get-OnlineEvents @()) 'ONLINE PROGRAMS info alert=False' 'end of the first minute'
+$onlineKnown = Read-KnownPrograms
+Assert-Equal $onlineKnown.Count 2 'the list is saved and read back'
+Assert-Equal (Get-OnlineEvents "$folder${slash}browser.exe") ' alert=False' 'a known program says nothing'
+Assert-Equal (Get-OnlineEvents "$folder${slash}new.exe") 'NEW ONLINE PROGRAM network alert=False' 'a new one is reported, without the red icon'
+Assert-Equal (Get-OnlineEvents "$folder${slash}new.exe") ' alert=False' 'and only once'
+$recent.Clear(); Import-Log
+Assert-Equal (@($recent | Where-Object { $_.Label -eq 'NEW ONLINE PROGRAM' } | ForEach-Object { $_.Level }) -join ', ') 'network, alert' 'colors are kept after a restart'
+
 Remove-Item -LiteralPath $dataFolder -Recurse -Force
 Write-Host 'All logic tests passed'

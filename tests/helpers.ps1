@@ -15,7 +15,7 @@ Add-Type -TypeDefinition $csharp
 foreach ($node in $ast.EndBlock.Statements) {
     $isFunction = $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
     $isRule = $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-        $node.Left.Extent.Text -in '$neverLearn', '$alwaysAlert', '$inputTools', '$remotePattern', '$appVersion', '$appName'
+        $node.Left.Extent.Text -in '$neverLearn', '$alwaysAlert', '$inputTools', '$remotePattern', '$unusualFolder', '$appVersion', '$appName'
     if ($isFunction -or $isRule) { . ([scriptblock]::Create($node.Extent.Text)) }
 }
 
@@ -26,6 +26,7 @@ $logFile = Join-Path $dataFolder 'ghost-input-tracker.log'
 $trustFile = Join-Path $dataFolder 'trusted-programs.txt'
 $knownFile = Join-Path $dataFolder 'known-devices.txt'
 $signatureFile = Join-Path $dataFolder 'signatures.txt'
+$onlineFile = Join-Path $dataFolder 'known-programs.txt'
 
 $private = [Reflection.BindingFlags]'NonPublic, Static'
 
